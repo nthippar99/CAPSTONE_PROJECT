@@ -67,6 +67,28 @@ Device IDs are UUIDs. Omit `device_id` when registering a device to generate one
 3. Use `GET /alerts` to see one alert for that transition. Existing alerts from
 	earlier requests remain until the server restarts.
 
+## Screenshots
+
+Swagger UI lists the device operations:
+
+![Swagger UI device endpoints](evidence/01-swagger-endpoints.png)
+
+Registering an online device with `POST /devices` returns `201 Created`:
+
+![Swagger device registration request and response](evidence/02-registration.png)
+
+The first offline update changes the device status and creates an alert:
+
+![First offline status update response](evidence/03-offline-first.png)
+
+Repeating the offline update returns successfully without creating another alert:
+
+![Repeated offline status update response](evidence/04-offline-second.png)
+
+`GET /alerts` shows the single alert and its UTC timestamp:
+
+![Swagger alerts response](evidence/05-alerts.png)
+
 ## Tests
 
 Run the test suite from the project directory:
