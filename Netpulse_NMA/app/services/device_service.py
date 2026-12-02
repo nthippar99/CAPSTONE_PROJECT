@@ -4,8 +4,9 @@ from typing import Literal
 from uuid import UUID
 
 from app.events import create_offline_alert, publish_device_event
-from app.models import AlertResponse, DeviceCreate, DeviceResponse
-from app.repositories.device_repository import DuplicateDeviceError, InMemoryDeviceRepository
+from app.models import AlertResponse, DeviceCreate, DeviceResponse, DeviceSummaryResponse
+from app.repositories.contracts import DeviceRepository
+from app.repositories.device_repository import DuplicateDeviceError
 
 
 class DeviceAlreadyExistsError(Exception):
@@ -17,20 +18,39 @@ class DeviceNotFoundError(Exception):
 
 
 class DeviceService:
-    def __init__(self, repository: InMemoryDeviceRepository) -> None:
+    def __init__(self, repository: DeviceRepository) -> None:
         self.repository = repository
 
     def list(self) -> list[DeviceResponse]:
         return self.repository.list_devices()
 
+    def get_device_summary(self) -> DeviceSummaryResponse:
+        devices = self.repository.list_devices()
+        status_counts = {"online": 0, "offline": 0}
+        device_types: set[str] = set()
+
+        for device in devices:
+            status_counts[device.status] += 1
+            device_types.add(device.device_type)
+
+        return DeviceSummaryResponse(
+            total_devices=len(devices),
+            online_count=status_counts["online"],
+            offline_count=status_counts["offline"],
+            device_types=sorted(device_types),
+        )
+
     def list_alerts(self) -> list[AlertResponse]:
         return self.repository.list_alerts()
 
-    def get(self, device_id: UUID) -> DeviceResponse:
+    def get_device(self, device_id: UUID) -> DeviceResponse:
         device = self.repository.get_device(device_id)
         if device is None:
             raise DeviceNotFoundError(device_id)
         return device
+
+    def get(self, device_id: UUID) -> DeviceResponse:
+        return self.get_device(device_id)
 
     def register(self, data: DeviceCreate) -> DeviceResponse:
         try:

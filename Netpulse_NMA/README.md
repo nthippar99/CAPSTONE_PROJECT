@@ -11,7 +11,7 @@ and recording alerts when a device's reported status changes.
 - Avoid alerts for an initially offline device or repeated offline updates.
 - Publish device changes to the application log and expose interactive Swagger documentation.
 - Accept reported status updates through the API; the application does not automatically probe devices.
-- Keep devices and alerts in memory: data is lost on restart and is not shared between server processes.
+- Keep devices and alerts in memory: both reset when the server restarts and are not shared between server processes.
 
 ## Project Structure
 

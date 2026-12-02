@@ -1,11 +1,18 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Response, status
 
-from app.models import AlertResponse, DeviceCreate, DeviceResponse, StatusUpdate
+from app.models import (
+    AlertResponse,
+    DeviceCreate,
+    DeviceResponse,
+    DeviceSummaryResponse,
+    StatusUpdate,
+)
 from app.repositories.device_repository import InMemoryDeviceRepository
-from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError, DeviceService
+from app.services.device_service import DeviceService
+from app.services.probe import simulate_device_probe
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 root_router = APIRouter()
@@ -31,6 +38,21 @@ def list_devices(service: DeviceService = Depends(get_device_service)) -> list[D
     return service.list()
 
 
+@router.get("/summary", response_model=DeviceSummaryResponse)
+def get_device_summary(
+    service: DeviceService = Depends(get_device_service),
+) -> DeviceSummaryResponse:
+    return service.get_device_summary()
+
+
+@router.get("/{device_id}/probe")
+async def probe_device(
+    device_id: UUID, service: DeviceService = Depends(get_device_service)
+) -> dict[str, str | bool]:
+    service.get_device(device_id)
+    return await simulate_device_probe(str(device_id))
+
+
 @router.post(
     "", response_model=DeviceResponse, status_code=status.HTTP_201_CREATED,
     responses={409: {"description": "Device already exists"}},
@@ -38,10 +60,7 @@ def list_devices(service: DeviceService = Depends(get_device_service)) -> list[D
 def create_device(
     data: DeviceCreate, service: DeviceService = Depends(get_device_service)
 ) -> DeviceResponse:
-    try:
-        return service.register(data)
-    except DeviceAlreadyExistsError:
-        raise HTTPException(status_code=409, detail="Device already exists") from None
+    return service.register(data)
 
 
 @router.get(
@@ -51,10 +70,7 @@ def create_device(
 def get_device(
     device_id: UUID, service: DeviceService = Depends(get_device_service)
 ) -> DeviceResponse:
-    try:
-        return service.get(device_id)
-    except DeviceNotFoundError:
-        raise HTTPException(status_code=404, detail="Device not found") from None
+    return service.get(device_id)
 
 
 @router.put(
@@ -64,10 +80,7 @@ def get_device(
 def update_device(
     device_id: UUID, data: DeviceCreate, service: DeviceService = Depends(get_device_service)
 ) -> DeviceResponse:
-    try:
-        return service.update_device(device_id, data)
-    except DeviceNotFoundError:
-        raise HTTPException(status_code=404, detail="Device not found") from None
+    return service.update_device(device_id, data)
 
 
 @router.patch(
@@ -77,10 +90,7 @@ def update_device(
 def update_device_status(
     device_id: UUID, data: StatusUpdate, service: DeviceService = Depends(get_device_service)
 ) -> DeviceResponse:
-    try:
-        return service.update_status(device_id, data.status)
-    except DeviceNotFoundError:
-        raise HTTPException(status_code=404, detail="Device not found") from None
+    return service.update_status(device_id, data.status)
 
 
 @router.delete(
@@ -90,8 +100,5 @@ def update_device_status(
 def delete_device(
     device_id: UUID, service: DeviceService = Depends(get_device_service)
 ) -> Response:
-    try:
-        service.delete_device(device_id)
-    except DeviceNotFoundError:
-        raise HTTPException(status_code=404, detail="Device not found") from None
+    service.delete_device(device_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
