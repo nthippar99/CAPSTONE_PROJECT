@@ -60,7 +60,9 @@ def test_invalid_and_missing_devices(client):
     ]:
         assert client.post("/devices", json={**valid, **invalid}).status_code == 422
     device_url = f"/devices/{uuid4()}"
-    assert client.get(device_url).status_code == 404
+    response = client.get(device_url)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Device not found"}
     assert client.put(device_url, json=valid).status_code == 404
     assert client.delete(device_url).status_code == 404
 
@@ -161,7 +163,9 @@ def test_offline_transition_only_fires_after_stored_change(monkeypatch):
 def test_duplicate_registration_returns_conflict(client):
     data = {"device_id": str(uuid4()), "name": "Router", "device_type": "router", "ip_address": "192.168.1.1"}
     assert client.post("/devices", json=data).status_code == 201
-    assert client.post("/devices", json=data).status_code == 409
+    response = client.post("/devices", json=data)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Device already exists"}
 
 
 def test_http_status_update(client):
@@ -180,6 +184,43 @@ def test_health(client):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_device_summary_endpoint(client):
+    response = client.get("/devices/summary")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "total_devices": 0,
+        "online_count": 0,
+        "offline_count": 0,
+        "device_types": [],
+    }
+
+
+def test_simulated_device_probe_does_not_change_device_or_alerts(client):
+    response = client.post("/devices", json={
+        "name": "Router", "device_type": "router", "ip_address": "192.168.1.1"
+    })
+    device_id = response.json()["device_id"]
+
+    probe_response = client.get(f"/devices/{device_id}/probe")
+
+    assert probe_response.status_code == 200
+    assert probe_response.json() == {
+        "device_id": device_id,
+        "reachable": True,
+        "simulated": True,
+    }
+    assert client.get(f"/devices/{device_id}").json()["status"] == "online"
+    assert client.get("/alerts").json() == []
+
+
+def test_probe_missing_device_returns_not_found(client):
+    response = client.get(f"/devices/{uuid4()}/probe")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Device not found"}
 
 
 def test_openapi_examples_and_responses(client):
