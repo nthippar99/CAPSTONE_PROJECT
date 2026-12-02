@@ -1,0 +1,39 @@
+from datetime import datetime
+from ipaddress import IPv4Address
+from typing import Literal
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class DeviceCreate(BaseModel):
+    model_config = ConfigDict(json_schema_extra={
+        "examples": [{
+            "name": "Core Router",
+            "device_type": "router",
+            "ip_address": "192.168.1.1",
+            "status": "online",
+        }]
+    })
+
+    device_id: UUID = Field(default_factory=uuid4)
+    name: str = Field(min_length=1, max_length=100)
+    device_type: Literal["router", "switch", "server"]
+    ip_address: IPv4Address
+    status: Literal["online", "offline"] = "online"
+
+
+class DeviceResponse(DeviceCreate):
+    device_id: UUID
+
+
+class StatusUpdate(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"status": "offline"}]})
+
+    status: Literal["online", "offline"]
+
+
+class AlertResponse(BaseModel):
+    device_id: UUID
+    message: str
+    timestamp: datetime
