@@ -52,6 +52,8 @@ available at http://127.0.0.1:8000/openapi.json.
 - `GET /alerts`: list offline alerts.
 - `GET /health`: check API health.
 
+Device IDs are UUIDs. Omit `device_id` when registering a device to generate one automatically; supplied IDs must be valid UUIDs.
+
 ## Try an Alert
 
 1. In Swagger, use `POST /devices` to register an online device:
