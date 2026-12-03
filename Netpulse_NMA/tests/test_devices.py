@@ -6,6 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+import app.db.database as database
+import app.main as main
 from app.main import app
 from app.models import AlertResponse, DeviceCreate, StatusUpdate
 from app.repositories.device_repository import InMemoryDeviceRepository
@@ -14,7 +16,10 @@ from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFound
 
 
 @pytest.fixture
-def client():
+def client(sqlite_database, monkeypatch):
+    engine, session_factory = sqlite_database
+    monkeypatch.setattr(database, "SessionLocal", session_factory)
+    monkeypatch.setattr(main, "engine", engine)
     service = DeviceService(InMemoryDeviceRepository())
     app.dependency_overrides[get_device_service] = lambda: service
     with TestClient(app) as test_client:

@@ -1,8 +1,9 @@
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
 
+from app.db.database import get_session
 from app.models import (
     AlertResponse,
     DeviceCreate,
@@ -10,17 +11,18 @@ from app.models import (
     DeviceSummaryResponse,
     StatusUpdate,
 )
-from app.repositories.device_repository import InMemoryDeviceRepository
+from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
 from app.services.device_service import DeviceService
 from app.services.probe import simulate_device_probe
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 root_router = APIRouter()
-_service = DeviceService(InMemoryDeviceRepository())
 
 
-def get_device_service() -> DeviceService:
-    return _service
+def get_device_service(
+    session: Any = Depends(get_session, scope="function"),
+) -> DeviceService:
+    return DeviceService(SQLAlchemyDeviceRepository(session))
 
 
 @root_router.get("/health", response_model=dict[str, Literal["ok"]], tags=["health"])
