@@ -11,7 +11,7 @@ and recording alerts when a device's reported status changes.
 - Avoid alerts for an initially offline device or repeated offline updates.
 - Publish device changes to the application log and expose interactive Swagger documentation.
 - Accept reported status updates through the API; the application does not automatically probe devices.
-- Keep devices and alerts in memory: both reset when the server restarts and are not shared between server processes.
+- Persist devices and alerts in the local SQLite database so they survive server restarts.
 
 ## Project Structure
 
@@ -19,15 +19,14 @@ and recording alerts when a device's reported status changes.
 - `app/models.py`: defines and validates device, status, and alert data.
 - `app/routes/`: handles HTTP requests and maps service errors to HTTP responses.
 - `app/services/`: coordinates device operations and applies the offline alert rule.
-- `app/repositories/`: stores and retrieves devices and alerts in memory.
+- `app/repositories/`: provides SQLAlchemy and in-memory device repositories.
 - `app/events.py`: logs device changes and records offline alerts through the repository.
 - `tests/`: contains API, repository, and service tests.
 - `evidence/`: contains submission screenshots and test results.
 
-The service receives its repository as a dependency. A future database-backed
-repository can provide the same operations and behavior while leaving service
-business rules unchanged; the concrete repository type annotations would need
-to be generalized to a shared interface.
+The service receives its repository as a dependency. The SQLAlchemy and
+in-memory repositories implement the same contract, leaving service business
+rules unchanged.
 
 ## Setup
 
@@ -35,11 +34,20 @@ From the `Netpulse_NMA` project directory, install dependencies and start the se
 
 ```bash
 python -m pip install -r requirements.txt
-uvicorn app.main:app --reload
+python -m uvicorn app.main:app --reload
 ```
 
 Open Swagger UI at http://127.0.0.1:8000/docs. The generated OpenAPI schema is
 available at http://127.0.0.1:8000/openapi.json.
+
+## ASGI Runtime
+
+Uvicorn is the ASGI server; FastAPI is the ASGI application. ASGI supports async
+endpoints such as the simulated probe. The probe currently performs a
+synchronous SQLAlchemy lookup inside an async handler as a small-lab trade-off;
+for database-backed handlers, prefer a synchronous `def` route (which FastAPI
+runs in a worker thread) or an async database driver. The older WSGI interface
+is synchronous and does not provide ASGI's async event-loop model.
 
 ## Endpoints
 
