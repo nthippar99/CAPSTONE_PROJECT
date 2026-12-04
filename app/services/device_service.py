@@ -3,10 +3,17 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
-from app.events import create_offline_alert, publish_device_event
+import structlog
+
+from app.events import create_offline_alert
 from app.models import AlertResponse, DeviceCreate, DeviceResponse, DeviceSummaryResponse
 from app.repositories.contracts import DeviceRepository
 from app.repositories.device_repository import DuplicateDeviceError
+
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
+
+logger = structlog.get_logger(__name__)
 
 
 class DeviceAlreadyExistsError(Exception):
@@ -21,8 +28,44 @@ class DeviceService:
     def __init__(self, repository: DeviceRepository) -> None:
         self.repository = repository
 
-    def list(self) -> list[DeviceResponse]:
-        return self.repository.list_devices()
+    def list(
+        self,
+        status: Literal["online", "offline"] | None = None,
+        device_type: Literal["router", "switch", "server"] | None = None,
+        search: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> list[DeviceResponse]:
+        devices = self.repository.list_devices()
+        if status is not None:
+            devices = [device for device in devices if device.status == status]
+        if device_type is not None:
+            devices = [
+                device for device in devices if device.device_type == device_type
+            ]
+        if search and search.strip():
+            search_term = search.strip().casefold()
+            devices = [
+                device
+                for device in devices
+                if search_term
+                in " ".join(
+                    (
+                        device.name,
+                        device.device_type,
+                        str(device.ip_address),
+                        str(device.device_id),
+                    )
+                ).casefold()
+            ]
+
+        devices.sort(key=lambda device: device.device_id)
+        if limit is None and offset is None:
+            return devices
+
+        page_offset = offset or 0
+        page_size = limit if limit is not None else DEFAULT_PAGE_SIZE
+        return devices[page_offset : page_offset + page_size]
 
     def get_device_summary(self) -> DeviceSummaryResponse:
         devices = self.repository.list_devices()
@@ -46,7 +89,7 @@ class DeviceService:
     def get_device(self, device_id: UUID) -> DeviceResponse:
         device = self.repository.get_device(device_id)
         if device is None:
-            raise DeviceNotFoundError(device_id)
+            raise self._device_not_found(device_id)
         return device
 
     def get(self, device_id: UUID) -> DeviceResponse:
@@ -57,7 +100,7 @@ class DeviceService:
             device = self.repository.add_device(data)
         except DuplicateDeviceError as error:
             raise DeviceAlreadyExistsError(data.device_id) from error
-        publish_device_event("created", device)
+        logger.info("device_registered", device_id=str(device.device_id))
         return device
 
     def update_status(
@@ -74,15 +117,21 @@ class DeviceService:
         self, device_id: UUID, result: tuple[DeviceResponse, DeviceResponse] | None
     ) -> DeviceResponse:
         if result is None:
-            raise DeviceNotFoundError(device_id)
+            raise self._device_not_found(device_id)
         previous, device = result
         if previous.status == "online" and device.status == "offline":
             create_offline_alert(self.repository, device_id)
-        publish_device_event("updated", device)
+            logger.info("offline_alert_created", device_id=str(device_id))
+        if previous.status != device.status:
+            logger.info("device_status_changed", device_id=str(device_id))
         return device
 
     def delete_device(self, device_id: UUID) -> None:
         device = self.repository.delete(device_id)
         if device is None:
-            raise DeviceNotFoundError(device_id)
-        publish_device_event("deleted", device)
+            raise self._device_not_found(device_id)
+        logger.info("device_deleted", device_id=str(device.device_id))
+
+    @staticmethod
+    def _device_not_found(device_id: UUID) -> DeviceNotFoundError:
+        return DeviceNotFoundError(device_id)

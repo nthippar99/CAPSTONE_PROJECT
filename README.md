@@ -91,9 +91,45 @@ synchronous and does not provide ASGI's async event-loop model.
 - `PATCH /devices/{device_id}/status`: update its status.
 - `DELETE /devices/{device_id}`: delete a device.
 - `GET /alerts`: list offline alerts.
+- `GET /analytics/devices`: read device and alert analytics.
 - `GET /health`: check API health.
 
 Device IDs are UUIDs. Omit `device_id` when registering a device to generate one automatically; supplied IDs must be valid UUIDs.
+
+## Device Analytics
+
+`GET /analytics/devices` returns overall device and alert totals, counts by
+device type and status, alert counts for every device, devices with more than
+one alert, and the most recent alert per device. The newest timestamp wins;
+the alert ID breaks ties. The `alerts.device_id` value is joined to
+`devices.device_id`; there is no declared foreign key. Alerts whose device no
+longer exists are included in `total_alerts`, but not in per-device lists.
+All lists are empty for an empty database. Existing inventory and alerts are
+not modified by this endpoint.
+
+The queries use `COUNT`, `GROUP BY`, a left join for zero-alert devices, an
+inner join and `HAVING` for repeated alerts, and a correlated latest-alert
+subquery. SQLite's query planner uses the device primary-key index and may use
+an automatic alert index or temporary grouping/sorting structures. No permanent
+index is added for the current small dataset; inspect `EXPLAIN QUERY PLAN` and
+measure again before indexing a larger database.
+
+### Demo Alerts
+
+Before writing demo data, back up `netpulse.db` using SQLite's online backup API.
+For example, from the project directory choose a new backup path and run:
+
+```bash
+python -c "import sqlite3; src=sqlite3.connect('file:netpulse.db?mode=ro', uri=True); dst=sqlite3.connect('netpulse-backup.db'); src.backup(dst); dst.close(); src.close()"
+python -m scripts.seed_demo_alerts
+python -m scripts.seed_demo_alerts
+```
+
+The seed requires at least one existing device. It adds four explicitly marked
+demo alerts, with three assigned to one device, and a second run skips existing
+markers. It does not update devices or existing alerts. To remove only the four
+exact demo markers, run `python -m scripts.seed_demo_alerts --cleanup` after
+making a backup. Never include a database backup in a source archive.
 
 ## Try an Alert
 

@@ -1,7 +1,8 @@
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+import structlog
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.db.database import get_session
 from app.models import (
@@ -12,11 +13,12 @@ from app.models import (
     StatusUpdate,
 )
 from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
-from app.services.device_service import DeviceService
+from app.services.device_service import DeviceService, MAX_PAGE_SIZE
 from app.services.probe import simulate_device_probe
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 root_router = APIRouter()
+logger = structlog.get_logger(__name__)
 
 
 def get_device_service(
@@ -36,8 +38,21 @@ def list_alerts(service: DeviceService = Depends(get_device_service)) -> list[Al
 
 
 @router.get("", response_model=list[DeviceResponse])
-def list_devices(service: DeviceService = Depends(get_device_service)) -> list[DeviceResponse]:
-    return service.list()
+def list_devices(
+    status: Literal["online", "offline"] | None = None,
+    device_type: Literal["router", "switch", "server"] | None = None,
+    search: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=MAX_PAGE_SIZE),
+    offset: int | None = Query(default=None, ge=0),
+    service: DeviceService = Depends(get_device_service),
+) -> list[DeviceResponse]:
+    return service.list(
+        status=status,
+        device_type=device_type,
+        search=search,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/summary", response_model=DeviceSummaryResponse)
@@ -62,6 +77,7 @@ async def probe_device(
 def create_device(
     data: DeviceCreate, service: DeviceService = Depends(get_device_service)
 ) -> DeviceResponse:
+    logger.info("device_registration_requested", device_id=str(data.device_id))
     return service.register(data)
 
 

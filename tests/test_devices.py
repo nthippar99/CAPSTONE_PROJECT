@@ -6,11 +6,18 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app.main import app
 from app.models import AlertResponse, DeviceCreate, StatusUpdate
 from app.repositories.device_repository import InMemoryDeviceRepository
-from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError, DeviceService
+from app.services.device_service import (
+    DEFAULT_PAGE_SIZE,
+    DeviceAlreadyExistsError,
+    DeviceNotFoundError,
+    DeviceService,
+)
 
 
 @pytest.fixture
@@ -80,6 +87,90 @@ def test_device_lifecycle(client, application_log_stream):
     assert all(event["request_id"] for event in completed_events)
     assert all(event["duration_ms"] >= 0 for event in completed_events)
     assert business_events[0]["request_id"] == request_id
+
+
+def test_list_devices_filters_sorts_and_paginates(client):
+    devices = [
+        {
+            "device_id": str(UUID(int=3)),
+            "name": "Branch Router",
+            "device_type": "router",
+            "ip_address": "192.168.10.3",
+            "status": "online",
+        },
+        {
+            "device_id": str(UUID(int=1)),
+            "name": "Floor Switch",
+            "device_type": "switch",
+            "ip_address": "192.168.10.1",
+            "status": "offline",
+        },
+        {
+            "device_id": str(UUID(int=2)),
+            "name": "Branch Server",
+            "device_type": "server",
+            "ip_address": "192.168.10.2",
+            "status": "online",
+        },
+    ]
+    for device in devices:
+        assert client.post("/devices", json=device).status_code == 201
+
+    ordered_ids = [device["device_id"] for device in sorted(
+        devices, key=lambda device: device["device_id"]
+    )]
+    response = client.get("/devices", headers={"X-Request-ID": "lab-list-401"})
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "lab-list-401"
+    assert [device["device_id"] for device in response.json()] == ordered_ids
+    assert [device["device_id"] for device in client.get(
+        "/devices", params={"status": "online"}
+    ).json()] == ordered_ids[1:]
+    assert [device["device_id"] for device in client.get(
+        "/devices", params={"device_type": "switch"}
+    ).json()] == ordered_ids[:1]
+    assert [device["device_id"] for device in client.get(
+        "/devices", params={"search": "BRANCH"}
+    ).json()] == ordered_ids[1:]
+    assert [device["device_id"] for device in client.get(
+        "/devices",
+        params={"status": "online", "device_type": "router", "search": "branch"},
+    ).json()] == ordered_ids[2:]
+    assert [device["device_id"] for device in client.get(
+        "/devices", params={"limit": 1, "offset": 1}
+    ).json()] == ordered_ids[1:2]
+
+    for device_id in range(4, DEFAULT_PAGE_SIZE + 3):
+        assert client.post(
+            "/devices",
+            json={
+                "device_id": str(UUID(int=device_id)),
+                "name": f"Paging Device {device_id}",
+                "device_type": "router",
+                "ip_address": f"198.51.100.{device_id}",
+                "status": "online",
+            },
+        ).status_code == 201
+
+    all_devices = client.get("/devices").json()
+    offset_page = client.get("/devices", params={"offset": 1}).json()
+    assert len(all_devices) == DEFAULT_PAGE_SIZE + 2
+    assert [device["device_id"] for device in all_devices] == sorted(ordered_ids + [
+        str(UUID(int=device_id))
+        for device_id in range(4, DEFAULT_PAGE_SIZE + 3)
+    ])
+    assert len(offset_page) == DEFAULT_PAGE_SIZE
+    assert [device["device_id"] for device in offset_page] == [
+        device["device_id"] for device in all_devices[1 : DEFAULT_PAGE_SIZE + 1]
+    ]
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1"])
+def test_list_devices_rejects_invalid_pagination(client, query):
+    response = client.get(f"/devices?{query}")
+
+    assert response.status_code == 422
 
 
 def test_invalid_and_missing_devices(client):
@@ -278,8 +369,12 @@ def test_unexpected_exception_logs_safe_stack_and_completes_once(
         raise RuntimeError("credential=private-value")
 
     monkeypatch.setattr(DeviceService, "get_device_summary", fail_summary)
-    with pytest.raises(RuntimeError):
-        client.get("/devices/summary?token=query-private-value")
+    request_id = "lab-error-401"
+    with TestClient(app, raise_server_exceptions=False) as error_client:
+        response = error_client.get(
+            "/devices/summary?token=query-private-value",
+            headers={"X-Request-ID": request_id},
+        )
 
     output = application_log_stream.getvalue()
     events = [json.loads(line) for line in output.splitlines()]
@@ -291,6 +386,11 @@ def test_unexpected_exception_logs_safe_stack_and_completes_once(
     assert errors[0]["exception_type"] == "RuntimeError"
     assert errors[0]["stack_trace"]
     assert completed[0]["status_code"] == 500
+    assert errors[0]["request_id"] == request_id
+    assert completed[0]["request_id"] == request_id
+    assert response.status_code == 500
+    assert response.headers["X-Request-ID"] == request_id
+    assert response.text == "Internal Server Error"
     assert "private-value" not in output
     assert "query-private-value" not in output
 
