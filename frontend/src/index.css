@@ -1,0 +1,39 @@
+:root {
+  --text: #6b6375;
+  --text-strong: #17131d;
+  --muted: #8a8591;
+  --bg: #faf9fc;
+  --surface: #fff;
+  --border: #e5e4e7;
+  --accent: #aa3bff;
+  --online: #228765;
+  --offline: #c05a45;
+  --offline-border: rgba(192, 90, 69, 0.45);
+  --table-head: #f7f6f9;
+  --row-hover: #fcfbfd;
+
+  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, Consolas, monospace;
+
+  font: 14px/1.5 var(--sans);
+  color-scheme: light;
+  color: var(--text);
+  background: var(--bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+}
+
+#root {
+  min-height: 100vh;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: var(--bg);
+  font-family: var(--sans);
+}

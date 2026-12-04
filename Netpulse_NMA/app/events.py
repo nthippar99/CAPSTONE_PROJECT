@@ -1,19 +1,13 @@
-import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from app.models import AlertResponse, DeviceResponse
+import structlog
+
+from app.models import AlertResponse
 
 if TYPE_CHECKING:
     from app.repositories.contracts import DeviceRepository
-
-logger = logging.getLogger(__name__)
-
-
-def publish_device_event(action: str, device: DeviceResponse) -> None:
-    logger.info("device.%s id=%s", action, device.device_id)
-
 
 def create_offline_alert(repository: "DeviceRepository", device_id: UUID) -> None:
     repository.save_alert(AlertResponse(
