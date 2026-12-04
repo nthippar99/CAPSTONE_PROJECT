@@ -1,38 +1,48 @@
+import io
+import json
 import logging
+import re
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-import app.db.database as database
-import app.main as main
-from app.main import app
 from app.models import AlertResponse, DeviceCreate, StatusUpdate
 from app.repositories.device_repository import InMemoryDeviceRepository
-from app.routes.devices import get_device_service
 from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError, DeviceService
 
 
 @pytest.fixture
-def client(sqlite_database, monkeypatch):
-    engine, session_factory = sqlite_database
-    monkeypatch.setattr(database, "SessionLocal", session_factory)
-    monkeypatch.setattr(main, "engine", engine)
-    service = DeviceService(InMemoryDeviceRepository())
-    app.dependency_overrides[get_device_service] = lambda: service
-    with TestClient(app) as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
+def application_log_stream(client):
+    handler = logging.getLogger("app").handlers[0]
+    original_stream = handler.stream
+    stream = io.StringIO()
+    handler.setStream(stream)
+    try:
+        yield stream
+    finally:
+        handler.setStream(original_stream)
 
 
-def test_device_lifecycle(client, caplog):
-    caplog.set_level(logging.INFO, logger="app.events")
+def assert_request_completed_event(output, request_id):
+    events = [json.loads(line) for line in output.splitlines()]
+    completed = [event for event in events if event["event"] == "request_completed"]
+    assert len(completed) == 1
+    event = completed[0]
+    assert event["level"] == "info"
+    assert datetime.fromisoformat(event["timestamp"]).tzinfo is not None
+    assert event["request_id"] == request_id
+    return event
+
+
+def test_device_lifecycle(client, application_log_stream):
+    request_id = "lab-trace_201"
     response = client.post("/devices", json={
         "name": "Router", "device_type": "router", "ip_address": "192.168.1.1"
-    })
+    }, headers={"X-Request-ID": request_id})
     assert response.status_code == 201
+    assert response.headers["X-Request-ID"] == request_id
     device = response.json()
     assert str(UUID(device["device_id"])) == device["device_id"]
     assert device["name"] == "Router"
@@ -53,9 +63,23 @@ def test_device_lifecycle(client, caplog):
     assert client.delete(device_url).status_code == 204
     assert client.get(device_url).status_code == 404
     assert client.get("/devices").json() == []
-    assert [record.message.split()[0] for record in caplog.records] == [
-        "device.created", "device.updated", "device.deleted"
+    events = [json.loads(line) for line in application_log_stream.getvalue().splitlines()]
+    business_events = [event for event in events if event["event"] != "request_completed"]
+    assert [event["event"] for event in business_events] == [
+        "device_registration_requested", "device_registered",
+        "offline_alert_created", "device_status_changed", "device_deleted",
+        "domain_error",
     ]
+    assert [event["level"] for event in business_events] == [
+        "info", "info", "info", "info", "info", "warning"
+    ]
+    assert all(event["device_id"] == device["device_id"] for event in business_events)
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", event["request_id"]) for event in events)
+    completed_events = [event for event in events if event["event"] == "request_completed"]
+    assert len(completed_events) == 7
+    assert all(event["request_id"] for event in completed_events)
+    assert all(event["duration_ms"] >= 0 for event in completed_events)
+    assert business_events[0]["request_id"] == request_id
 
 
 def test_invalid_and_missing_devices(client):
@@ -71,6 +95,46 @@ def test_invalid_and_missing_devices(client):
     assert response.json() == {"detail": "Device not found"}
     assert client.put(device_url, json=valid).status_code == 404
     assert client.delete(device_url).status_code == 404
+
+
+def test_unknown_device_logs_warning_without_changing_response(
+    client, application_log_stream
+):
+    device_id = uuid4()
+    request_id = "lab-trace_201"
+
+    response = client.get(
+        f"/devices/{device_id}", headers={"X-Request-ID": request_id}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Device not found"}
+    assert response.headers["X-Request-ID"] == request_id
+    events = [json.loads(line) for line in application_log_stream.getvalue().splitlines()]
+    warnings = [event for event in events if event["level"] == "warning"]
+    assert len(warnings) == 1
+    assert warnings[0] == {
+        "event": "domain_error",
+        "level": "warning",
+        "timestamp": warnings[0]["timestamp"],
+        "device_id": str(device_id),
+        "request_id": request_id,
+        "error_type": "DeviceNotFoundError",
+    }
+    completed = [event for event in events if event["event"] == "request_completed"]
+    assert len(completed) == 1
+    assert completed[0]["status_code"] == 404
+    assert completed[0]["path"] == "/devices/{device_id}"
+
+
+@pytest.mark.parametrize("request_id", ["unsafe value", "x" * 65, "unsafe/value"])
+def test_unsafe_request_id_is_replaced(client, application_log_stream, request_id):
+    response = client.get("/health", headers={"X-Request-ID": request_id})
+
+    assert response.status_code == 200
+    generated_id = response.headers["X-Request-ID"]
+    assert re.fullmatch(r"[0-9a-f]{32}", generated_id)
+    assert_request_completed_event(application_log_stream.getvalue(), generated_id)
 
 
 def test_status_update_and_alert_models():
@@ -166,12 +230,69 @@ def test_offline_transition_only_fires_after_stored_change(monkeypatch):
     assert len(calls) == 2
 
 
-def test_duplicate_registration_returns_conflict(client):
-    data = {"device_id": str(uuid4()), "name": "Router", "device_type": "router", "ip_address": "192.168.1.1"}
+def test_duplicate_registration_returns_conflict(client, application_log_stream):
+    device_id = uuid4()
+    data = {"device_id": str(device_id), "name": "Router", "device_type": "router", "ip_address": "192.168.1.1"}
     assert client.post("/devices", json=data).status_code == 201
     response = client.post("/devices", json=data)
     assert response.status_code == 409
     assert response.json() == {"detail": "Device already exists"}
+    events = [json.loads(line) for line in application_log_stream.getvalue().splitlines()]
+    warnings = [event for event in events if event["level"] == "warning"]
+    assert len(warnings) == 1
+    assert warnings[0]["error_type"] == "DeviceAlreadyExistsError"
+    assert warnings[0]["device_id"] == str(device_id)
+
+
+def test_request_completed_uses_path_without_query(client, application_log_stream):
+    request_id = "lab-trace_201"
+    response = client.get(
+        "/health?access_token=private-value",
+        headers={"X-Request-ID": request_id},
+    )
+
+    assert response.status_code == 200
+    event = assert_request_completed_event(
+        application_log_stream.getvalue(), request_id
+    )
+    assert event["method"] == "GET"
+    assert event["path"] == "/health"
+    assert event["status_code"] == 200
+    assert event["duration_ms"] >= 0
+    assert "private-value" not in application_log_stream.getvalue()
+
+
+def test_generated_request_id_is_logged(client, application_log_stream):
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    request_id = response.headers["X-Request-ID"]
+    assert re.fullmatch(r"[0-9a-f]{32}", request_id)
+    assert_request_completed_event(application_log_stream.getvalue(), request_id)
+
+
+def test_unexpected_exception_logs_safe_stack_and_completes_once(
+    client, application_log_stream, monkeypatch
+):
+    def fail_summary(service):
+        raise RuntimeError("credential=private-value")
+
+    monkeypatch.setattr(DeviceService, "get_device_summary", fail_summary)
+    with pytest.raises(RuntimeError):
+        client.get("/devices/summary?token=query-private-value")
+
+    output = application_log_stream.getvalue()
+    events = [json.loads(line) for line in output.splitlines()]
+    errors = [event for event in events if event["event"] == "request_failed"]
+    completed = [event for event in events if event["event"] == "request_completed"]
+    assert len(errors) == 1
+    assert len(completed) == 1
+    assert errors[0]["level"] == "error"
+    assert errors[0]["exception_type"] == "RuntimeError"
+    assert errors[0]["stack_trace"]
+    assert completed[0]["status_code"] == 500
+    assert "private-value" not in output
+    assert "query-private-value" not in output
 
 
 def test_http_status_update(client):

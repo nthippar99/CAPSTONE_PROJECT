@@ -28,7 +28,7 @@ The service receives its repository as a dependency. The SQLAlchemy and
 in-memory repositories implement the same contract, leaving service business
 rules unchanged.
 
-## Setup
+## Run NetPulse
 
 From the `Netpulse_NMA` project directory, install dependencies and start the server:
 
@@ -40,14 +40,45 @@ python -m uvicorn app.main:app --reload
 Open Swagger UI at http://127.0.0.1:8000/docs. The generated OpenAPI schema is
 available at http://127.0.0.1:8000/openapi.json.
 
+## Structured Logs
+
+Application logs are newline-delimited JSON. `request_id` identifies one HTTP
+request and correlates its log events; it is also returned in the `X-Request-ID`
+response header. `device_id` identifies a device and can occur in events from
+different requests. The two IDs serve different purposes.
+
+Successful operations and request completions use `INFO`. Handled domain errors
+such as not-found and conflict responses use `WARNING`. Unexpected failures use
+`ERROR` and include an exception type and stack trace. A request-completion event
+includes the method, route template when available, status code, elapsed time in
+milliseconds, timestamp, and request ID; query strings are omitted.
+
+For example, the following events from an online-to-offline transition share a
+request ID and device ID:
+
+```json
+{"event":"offline_alert_created","level":"info","timestamp":"2026-12-04T05:39:07Z","request_id":"lab-trace-401","device_id":"<device-uuid>"}
+{"event":"device_status_changed","level":"info","timestamp":"2026-12-04T05:39:07Z","request_id":"lab-trace-401","device_id":"<device-uuid>"}
+{"event":"request_completed","level":"info","timestamp":"2026-12-04T05:39:07Z","request_id":"lab-trace-401","method":"PATCH","path":"/devices/{device_id}/status","status_code":200,"duration_ms":28.0}
+```
+
+The formatter redacts top-level fields named `password`, `token`, `api_key`,
+`authorization`, or `secret`, matched case-insensitively. This is only a
+last-resort safety net. Developers must not log credentials, connection URLs,
+whole request or response bodies, personal data, raw exception strings that may
+contain secrets, or nested sensitive structures. Nested values are not traversed
+or redacted; keep log fields explicit and safe.
+
 ## ASGI Runtime
 
 Uvicorn is the ASGI server; FastAPI is the ASGI application. ASGI supports async
-endpoints such as the simulated probe. The probe currently performs a
-synchronous SQLAlchemy lookup inside an async handler as a small-lab trade-off;
-for database-backed handlers, prefer a synchronous `def` route (which FastAPI
-runs in a worker thread) or an async database driver. The older WSGI interface
-is synchronous and does not provide ASGI's async event-loop model.
+endpoints such as the simulated probe, while the application's SQLAlchemy
+sessions and repository operations are synchronous. The probe currently
+performs a synchronous SQLAlchemy lookup inside an async handler as a small-lab
+trade-off, which can block the event loop during database I/O. For
+database-backed handlers, prefer a synchronous `def` route (which FastAPI runs
+in a worker thread) or an async database driver. The older WSGI interface is
+synchronous and does not provide ASGI's async event-loop model.
 
 ## Endpoints
 
