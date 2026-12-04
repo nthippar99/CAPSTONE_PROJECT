@@ -52,13 +52,17 @@ is synchronous and does not provide ASGI's async event-loop model.
 ## Endpoints
 
 - `GET /devices`: list devices.
+- `GET /devices/summary`: summarize device counts and types.
 - `POST /devices`: register a device.
 - `GET /devices/{device_id}`: retrieve a device.
+- `GET /devices/{device_id}/probe`: simulate a reachability check without changing the device.
 - `PUT /devices/{device_id}`: replace a device's details.
 - `PATCH /devices/{device_id}/status`: update its status.
 - `DELETE /devices/{device_id}`: delete a device.
 - `GET /alerts`: list offline alerts.
 - `GET /health`: check API health.
+
+Device IDs are UUIDs. Omit `device_id` when registering a device to generate one automatically; supplied IDs must be valid UUIDs.
 
 ## Try an Alert
 
@@ -71,7 +75,35 @@ is synchronous and does not provide ASGI's async event-loop model.
 2. Copy the returned `device_id`, then use `PATCH /devices/{device_id}/status`
 	twice with `{"status": "offline"}`.
 3. Use `GET /alerts` to see one alert for that transition. Existing alerts from
-	earlier requests remain until the server restarts.
+	earlier requests persist across server restarts.
+
+## SQLite CRUD Demo
+
+Run `python -m examples.sqlite_crud_demo` from the project directory to see
+create, read, update, and delete operations against a temporary SQLite database.
+The demo does not modify the application's database.
+
+## Screenshots
+
+Swagger UI lists the device operations:
+
+![Swagger UI device endpoints](evidence/01-swagger-endpoints.png)
+
+Registering an online device with `POST /devices` returns `201 Created`:
+
+![Swagger device registration request and response](evidence/02-registration.png)
+
+The first offline update changes the device status and creates an alert:
+
+![First offline status update response](evidence/03-offline-first.png)
+
+Repeating the offline update returns successfully without creating another alert:
+
+![Repeated offline status update response](evidence/04-offline-second.png)
+
+`GET /alerts` shows the single alert and its UTC timestamp:
+
+![Swagger alerts response](evidence/05-alerts.png)
 
 ## Tests
 

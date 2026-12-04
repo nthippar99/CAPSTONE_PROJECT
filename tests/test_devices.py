@@ -1,6 +1,6 @@
 import logging
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -34,6 +34,7 @@ def test_device_lifecycle(client, caplog):
     })
     assert response.status_code == 201
     device = response.json()
+    assert str(UUID(device["device_id"])) == device["device_id"]
     assert device["name"] == "Router"
     assert device["status"] == "online"
     assert device["device_type"] == "router"
@@ -238,6 +239,9 @@ def test_openapi_examples_and_responses(client):
     assert set(models["DeviceCreate"]["properties"]) == {
         "device_id", "name", "device_type", "ip_address", "status"
     }
+    assert models["DeviceCreate"]["properties"]["device_id"]["description"] == (
+        "UUID identifier; omit to generate one automatically."
+    )
     assert set(models["StatusUpdate"]["properties"]) == {"status"}
 
     paths = schema["paths"]

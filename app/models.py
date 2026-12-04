@@ -16,7 +16,10 @@ class DeviceCreate(BaseModel):
         }]
     })
 
-    device_id: UUID = Field(default_factory=uuid4)
+    device_id: UUID = Field(
+        default_factory=uuid4,
+        description="UUID identifier; omit to generate one automatically.",
+    )
     name: str = Field(min_length=1, max_length=100)
     device_type: Literal["router", "switch", "server"]
     ip_address: IPv4Address

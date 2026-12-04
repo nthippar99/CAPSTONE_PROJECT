@@ -60,6 +60,13 @@ def test_api_uses_request_scoped_sqlalchemy_repository(monkeypatch, sqlite_datab
             }
             assert client.get(f"/devices/{uuid4()}").status_code == 404
 
+        with TestClient(app) as client:
+            assert client.get(f"/devices/{device_id}").json()["status"] == "offline"
+            assert client.get("/alerts").json() == alerts
+            assert client.get(f"/devices/{device_id}/probe").status_code == 200
+            assert client.get(f"/devices/{device_id}").json()["status"] == "offline"
+            assert client.get("/alerts").json() == alerts
+
         with session_factory() as session:
             assert session.scalar(select(DeviceRow).where(DeviceRow.device_id == device_id))
             assert len(session.scalars(select(AlertRow)).all()) == 1
