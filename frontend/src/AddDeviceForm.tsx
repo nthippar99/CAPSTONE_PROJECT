@@ -1,19 +1,25 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { deviceStatuses, deviceTypes, isDeviceStatus, isDeviceType, registerDevice } from './api'
+import { deviceStatuses, deviceTypes, isDeviceStatus, isDeviceType } from './api'
+import type { AuthenticatedApi } from './api'
 
 export default function AddDeviceForm({
+  registerDevice,
   onRegistered,
   onCancel,
 }: {
+  registerDevice: AuthenticatedApi['registerDevice']
   onRegistered: () => void
   onCancel: () => void
 }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (request.current) return
     const data = new FormData(event.currentTarget)
     const name = String(data.get('name') ?? '').trim()
     const ip_address = String(data.get('ip_address') ?? '').trim()
@@ -26,13 +32,20 @@ export default function AddDeviceForm({
 
     setError('')
     setPending(true)
+    const controller = new AbortController()
+    request.current = controller
     try {
-      await registerDevice({ name, ip_address, device_type, status })
-      onRegistered()
+      await registerDevice({ name, ip_address, device_type, status }, controller.signal)
+      if (!controller.signal.aborted) onRegistered()
     } catch (error: unknown) {
-      setError(error instanceof Error ? error.message : 'Could not register the device.')
+      if (!controller.signal.aborted) {
+        setError(error instanceof Error ? error.message : 'Could not register the device.')
+      }
     } finally {
-      setPending(false)
+      if (!controller.signal.aborted) {
+        request.current = null
+        setPending(false)
+      }
     }
   }
 

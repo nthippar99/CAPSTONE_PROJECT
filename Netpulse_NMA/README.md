@@ -34,11 +34,100 @@ From the `Netpulse_NMA` project directory, install dependencies and start the se
 
 ```bash
 python -m pip install -r requirements.txt
-python -m uvicorn app.main:app --reload
+python -m app.config
+python -m uvicorn app.main:app --reload --port 8001
 ```
 
-Open Swagger UI at http://127.0.0.1:8000/docs. The generated OpenAPI schema is
-available at http://127.0.0.1:8000/openapi.json.
+Open Swagger UI at http://127.0.0.1:8001/docs. The generated OpenAPI schema is
+available at http://127.0.0.1:8001/openapi.json.
+
+## User schema and security assessment
+
+On startup, the existing SQLAlchemy `Base.metadata.create_all()` adds the
+`users` table to SQLite if missing. It does not replace or alter the `devices`
+or `alerts` tables. Accounts are not seeded automatically. Usernames have a unique index,
+roles are limited to `admin` and `viewer`, and creation timestamps are UTC.
+The schema has a column for password hashes, which the public user response
+does not expose.
+
+The [security assessment](../SECURITY_ASSESSMENT.md) records the original
+access-control gap, the controls now in place, and deployment follow-ups.
+
+## Backend authentication
+
+`python -m app.config` creates a git-ignored `.env` with a strong random
+`JWT_SECRET_KEY` when no key is configured and the file does not already exist.
+It never prints the key or overwrites an existing `.env`. If the file exists
+without a key, set one in that file or in the process environment before
+starting the API. There is no fallback signing key. See [.env.example](.env.example)
+for the settings. Keep the actual key private and use a separate key for each
+environment.
+
+**Password hashing** uses salted Argon2 to store a one-way password verifier.
+**Token signing** uses HS256 to let the API verify that JWT claims were issued
+by NetPulse and have not changed. Signing is not encryption; the JWT contains
+no password or password hash. Tokens expire after 30 minutes. Protected requests
+recheck the account, its active status, and its current role in SQLite.
+
+| Route | No valid token | Viewer | Admin |
+| --- | --- | --- | --- |
+| `GET /health`, `POST /auth/login`, local docs/OpenAPI | Public | Public | Public |
+| `GET /auth/me`, device reads/summary/probe, `GET /alerts`, `GET /analytics/devices` | 401 | Allowed | Allowed |
+| `POST /devices`, `PUT`/`DELETE /devices/{device_id}`, `PATCH /devices/{device_id}/status` | 401 | 403 | Allowed |
+
+Login accepts `username` and `password` as JSON. With a provisioned account,
+use the returned `access_token` in `Authorization: Bearer <token>`, or enter
+the token in Swagger's **Authorize** dialog. Invalid credentials or tokens
+return a generic `401` with `WWW-Authenticate: Bearer`; invalid login bodies
+return a `422` that does not echo input.
+
+The [React login screen](../frontend/README.md#sign-in) obtains a token and
+profile before loading the dashboard and keeps them only in memory. Backend
+tests provision temporary accounts in isolated SQLite files only.
+
+## Local demo accounts
+
+In the ignored local `.env`, set `DEMO_ADMIN_PASSWORD` and
+`DEMO_VIEWER_PASSWORD` to different strong passwords, each 12 to 1024 characters.
+Set them locally; do not share them in chat or commit them. Empty placeholders
+are listed in `.env.example`. Existing process environment variables take
+precedence over `.env` values.
+
+From `Netpulse_NMA/`, run the seed twice:
+
+```bash
+python -m scripts.seed_users
+python -m scripts.seed_users
+```
+
+The script creates active `admin` and `viewer` accounts when missing and
+skips existing usernames without changing their passwords, roles, or active
+status. It validates both passwords before writing and reports only counts.
+It does not create or alter device or alert records. Changing a password in
+`.env` does not reset an existing account.
+
+`CORS_ORIGINS` accepts a comma-separated list of exact origins. The default
+allows `http://localhost:5173` and `http://127.0.0.1:5173`. Only the methods and
+request headers used by the app are allowed, and credentialed cross-origin
+requests are not enabled. Use HTTPS and review login throttling, log sinks,
+and secret rotation before public deployment.
+The local setup uses HTTP and has no MFA, refresh tokens, per-token revocation,
+password reset, or production login rate limiting. Disabling an account or
+changing its stored credential invalidates its existing tokens.
+
+## Demo device inventory
+
+After starting the API once to create the database tables, run the following
+from `Netpulse_NMA/` to add the Hands-on 5 sample inventory:
+
+```bash
+python -m scripts.seed_devices
+```
+
+The seed adds up to 15 sample devices (11 online and 4 offline). It skips a
+sample when its name or IP address already exists and does not change existing
+records. The devices are examples, not discovered network equipment. Sign in
+to the dashboard to view them; after a browser refresh, sign in again.
 
 ## Structured Logs
 
@@ -62,8 +151,9 @@ request ID and device ID:
 {"event":"request_completed","level":"info","timestamp":"2026-12-04T05:39:07Z","request_id":"lab-trace-401","method":"PATCH","path":"/devices/{device_id}/status","status_code":200,"duration_ms":28.0}
 ```
 
-The formatter redacts top-level fields named `password`, `token`, `api_key`,
-`authorization`, or `secret`, matched case-insensitively. This is only a
+The formatter redacts common credential fields including `password`,
+`hashed_password`, `token`, `access_token`, `api_key`, `authorization`,
+`secret`, and `jwt_secret_key`, matched case-insensitively. This is only a
 last-resort safety net. Developers must not log credentials, connection URLs,
 whole request or response bodies, personal data, raw exception strings that may
 contain secrets, or nested sensitive structures. Nested values are not traversed
@@ -93,6 +183,8 @@ synchronous and does not provide ASGI's async event-loop model.
 - `GET /alerts`: list offline alerts.
 - `GET /analytics/devices`: read-only SQLite device and alert aggregates.
 - `GET /health`: check API health.
+- `POST /auth/login`: exchange valid credentials for a bearer token.
+- `GET /auth/me`: return the authenticated user's public profile.
 
 Device IDs are UUIDs. Omit `device_id` when registering a device to generate one automatically; supplied IDs must be valid UUIDs.
 
@@ -180,3 +272,25 @@ Run the test suite from the project directory:
 ```bash
 python -m pytest -q
 ```
+
+## Project validation
+
+Validated on 2026-12-07 against the existing NetPulse application (Hands-on 1-7
+and 9; Hands-on 8 excluded):
+
+- Backend: 73 tests passed using isolated test databases, with one existing
+	Starlette/httpx deprecation warning.
+- Frontend: `npm run build` and `npm run lint` passed.
+- API: admin and viewer login succeeded; missing credentials returned 401 and
+	a viewer write returned 403. Admin registration and status updates passed in
+	an isolated database. The simulated probe did not change saved data.
+- Browser: admin registration and status controls, viewer read-only controls,
+	combined filters, logout, refresh requiring login, and a 375px layout passed.
+	Browser verification of session expiry remains pending.
+- Local database: 15 sample devices (11 online, 4 offline), 2 active users, and
+	2 marked demo alerts at validation time; SQLite integrity check passed. Counts
+	can change as devices and alerts are added.
+
+See the [login](evidence/06-login.png), [admin](evidence/07-admin-dashboard.png),
+and [viewer](evidence/08-viewer-dashboard.png) screenshots. Sample devices are
+not automatically discovered network equipment.

@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import AddDeviceForm from './AddDeviceForm'
 import { AlertAnalytics, DeviceAnalyticsBars } from './Analytics'
-import { deviceStatuses, deviceTypes, fetchAnalytics, fetchDevices } from './api'
+import { deviceStatuses, deviceTypes, isRequestAborted } from './api'
+import type { Device } from './api'
+import { useAuth } from './AuthContext.tsx'
+import type { AuthSession } from './AuthContext.tsx'
+import { AuthProvider } from './AuthProvider'
+import LoginPage from './LoginPage'
 import './App.css'
 
 type LoadState<T> =
@@ -10,8 +15,11 @@ type LoadState<T> =
   | { kind: 'ready'; data: T }
 
 function useApiData<T>(load: (signal: AbortSignal) => Promise<T>) {
-  const [state, setState] = useState<LoadState<T>>({ kind: 'loading' })
+  const [result, setResult] = useState<{ load: typeof load; state: LoadState<T> }>(
+    () => ({ load, state: { kind: 'loading' } }),
+  )
   const [retryCount, setRetryCount] = useState(0)
+  const state: LoadState<T> = result.load === load ? result.state : { kind: 'loading' }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -19,18 +27,21 @@ function useApiData<T>(load: (signal: AbortSignal) => Promise<T>) {
 
     load(controller.signal)
       .then((data) => {
-        if (active) setState({ kind: 'ready', data })
+        if (active) setResult({ load, state: { kind: 'ready', data } })
       })
       .catch((error: unknown) => {
-        if (!active || (error instanceof DOMException && error.name === 'AbortError')) {
+        if (!active || isRequestAborted(error)) {
           return
         }
-        setState({
-          kind: 'error',
-          message:
-            error instanceof Error
-              ? error.message
-              : 'Unable to load data. Please try again.',
+        setResult({
+          load,
+          state: {
+            kind: 'error',
+            message:
+              error instanceof Error
+                ? error.message
+                : 'Unable to load data. Please try again.',
+          },
         })
       })
 
@@ -41,7 +52,7 @@ function useApiData<T>(load: (signal: AbortSignal) => Promise<T>) {
   }, [load, retryCount])
 
   function reload() {
-    setState({ kind: 'loading' })
+    setResult({ load, state: { kind: 'loading' } })
     setRetryCount((count) => count + 1)
   }
 
@@ -57,49 +68,82 @@ function RequestError({ title, message, retry }: { title: string; message: strin
   )
 }
 
-function App() {
-  const inventory = useApiData(fetchDevices)
-  const analytics = useApiData(fetchAnalytics)
-  const { state } = inventory
+function Dashboard({ session }: { session: AuthSession }) {
+  const { signOut } = useAuth()
+  const { api, profile, signal } = session
+  const isAdmin = profile.role === 'admin'
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const [type, setType] = useState('')
+  const loadFilteredDevices = useCallback(
+    (requestSignal: AbortSignal) => api.fetchDevices(requestSignal, { search, status, deviceType: type }),
+    [api, search, status, type],
+  )
+  const inventory = useApiData(loadFilteredDevices)
+  const fullInventory = useApiData(api.fetchDevices)
+  const analytics = useApiData(api.fetchAnalytics)
+  const { state } = inventory
   const [addingDevice, setAddingDevice] = useState(false)
   const [registrationNotice, setRegistrationNotice] = useState('')
-  const devices = state.kind === 'ready' ? state.data : []
+  const [updatingId, setUpdatingId] = useState<string | null>(null)
+  const [statusError, setStatusError] = useState('')
+  const devices = fullInventory.state.kind === 'ready' ? fullInventory.state.data : []
+  const visibleDevices = state.kind === 'ready' ? state.data : []
   const totals = analytics.state.kind === 'ready' ? analytics.state.data : null
-  const term = search.trim().toLowerCase()
-  const visibleDevices = devices.filter((device) =>
-    (!status || device.status === status) &&
-    (!type || device.device_type === type) &&
-    (!term || [device.name, device.device_id, device.ip_address, device.device_type]
-      .some((value) => value.toLowerCase().includes(term))),
-  )
+  const hasFilters = Boolean(search.trim() || status || type)
 
   function onRegistered() {
+    if (signal.aborted) return
     setAddingDevice(false)
     setRegistrationNotice('Device registered successfully.')
     inventory.reload()
+    fullInventory.reload()
     analytics.reload()
+  }
+
+  async function changeStatus(device: Device) {
+    if (updatingId) return
+    const nextStatus = device.status === 'online' ? 'offline' : 'online'
+    setUpdatingId(device.device_id)
+    setStatusError('')
+    setRegistrationNotice('')
+    try {
+      await api.updateDeviceStatus(device.device_id, nextStatus)
+      if (signal.aborted) return
+      setRegistrationNotice(`Device marked ${nextStatus}.`)
+      inventory.reload()
+      fullInventory.reload()
+      analytics.reload()
+    } catch (error: unknown) {
+      if (!signal.aborted) {
+        setStatusError(error instanceof Error ? error.message : 'Could not update status.')
+      }
+    } finally {
+      if (!signal.aborted) setUpdatingId(null)
+    }
   }
 
   return (
     <div className="dashboard-shell">
       <header className="topbar">
-        <a className="brand" href="/" aria-label="NetPulse home">
+        <div className="brand">
           <span className="brand-mark" aria-hidden="true">N</span>
           <span>NetPulse</span>
-        </a>
-        <div className="connection-state" aria-live="polite">
-          <span
-            className={`connection-dot ${state.kind === 'error' ? 'is-error' : ''}`}
-            aria-hidden="true"
-          />
-          {state.kind === 'loading'
-            ? 'Connecting to API'
-            : state.kind === 'error'
-              ? 'API unavailable'
-              : 'API connected'}
+        </div>
+        <div className="dashboard-session">
+          <div className="connection-state" aria-live="polite">
+            <span
+              className={`connection-dot ${state.kind === 'error' ? 'is-error' : ''}`}
+              aria-hidden="true"
+            />
+            {state.kind === 'loading'
+              ? 'Connecting to API'
+              : state.kind === 'error'
+                ? 'API unavailable'
+                : 'API connected'}
+          </div>
+          <span className="account-label"><strong>{profile.username}</strong> ({profile.role})</span>
+          <button className="dashboard-button" type="button" onClick={signOut}>Log out</button>
         </div>
       </header>
 
@@ -140,11 +184,11 @@ function App() {
               <p>Online and offline devices by type across the full inventory</p>
             </div>
           </div>
-          {state.kind === 'loading' && <p className="analytics-empty" role="status">Loading device analytics...</p>}
-          {state.kind === 'error' && (
-            <RequestError title="Could not load device analytics" message={state.message} retry={inventory.reload} />
+          {fullInventory.state.kind === 'loading' && <p className="analytics-empty" role="status">Loading device analytics...</p>}
+          {fullInventory.state.kind === 'error' && (
+            <RequestError title="Could not load device analytics" message={fullInventory.state.message} retry={fullInventory.reload} />
           )}
-          {state.kind === 'ready' && <DeviceAnalyticsBars devices={state.data} />}
+          {fullInventory.state.kind === 'ready' && <DeviceAnalyticsBars devices={fullInventory.state.data} />}
         </section>
 
         <section className="analytics-section" aria-labelledby="alert-analytics-title">
@@ -170,12 +214,12 @@ function App() {
             <div className="inventory-actions">
               {state.kind === 'ready' && (
                 <span className="record-count">
-                  {visibleDevices.length === devices.length
-                    ? `${devices.length} records`
-                    : `${visibleDevices.length} of ${devices.length} records`}
+                  {hasFilters && totals
+                    ? `${visibleDevices.length} of ${totals.total_devices} records`
+                    : `${visibleDevices.length} records`}
                 </span>
               )}
-              <button
+              {isAdmin && <button
                 className="dashboard-button primary-button"
                 type="button"
                 aria-expanded={addingDevice}
@@ -186,16 +230,18 @@ function App() {
                 }}
               >
                 Add Device
-              </button>
+              </button>}
             </div>
           </div>
           {registrationNotice && <p className="registration-notice" role="status">{registrationNotice}</p>}
-          {addingDevice && <AddDeviceForm onRegistered={onRegistered} onCancel={() => setAddingDevice(false)} />}
+          {statusError && <p className="form-error" role="alert">{statusError}</p>}
+          {isAdmin && addingDevice && <AddDeviceForm registerDevice={api.registerDevice}
+            onRegistered={onRegistered} onCancel={() => setAddingDevice(false)} />}
 
           <div className="control-row inventory-filters" role="group" aria-label="Inventory filters">
             <label>
               Search devices
-              <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} />
+              <input type="search" value={search} maxLength={100} onChange={(event) => setSearch(event.target.value)} />
             </label>
             <label>
               Status
@@ -236,13 +282,13 @@ function App() {
             <RequestError title="Could not load devices" message={state.message} retry={inventory.reload} />
           )}
 
-          {state.kind === 'ready' && devices.length === 0 && (
+          {state.kind === 'ready' && !hasFilters && visibleDevices.length === 0 && (
             <div className="state-panel empty-panel" role="status">
               No devices are registered yet.
             </div>
           )}
 
-          {state.kind === 'ready' && devices.length > 0 && visibleDevices.length === 0 && (
+          {state.kind === 'ready' && hasFilters && visibleDevices.length === 0 && (
             <div className="state-panel empty-panel" role="status">
               No devices match the current search and filters.
             </div>
@@ -259,6 +305,7 @@ function App() {
                     <th scope="col">Type</th>
                     <th scope="col">IP address</th>
                     <th scope="col">Status</th>
+                    {isAdmin && <th scope="col">Actions</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -274,6 +321,13 @@ function App() {
                           {device.status}
                         </span>
                       </td>
+                      {isAdmin && <td>
+                        <button className="dashboard-button" type="button" disabled={updatingId !== null}
+                          aria-label={`Mark ${device.name} ${device.status === 'online' ? 'offline' : 'online'}`}
+                          onClick={() => void changeStatus(device)}>
+                          {updatingId === device.device_id ? 'Updating...' : 'Change status'}
+                        </button>
+                      </td>}
                     </tr>
                   ))}
                 </tbody>
@@ -288,6 +342,15 @@ function App() {
       </footer>
     </div>
   )
+}
+
+function AuthenticatedApp() {
+  const { session } = useAuth()
+  return session ? <Dashboard session={session} /> : <LoginPage />
+}
+
+function App() {
+  return <AuthProvider><AuthenticatedApp /></AuthProvider>
 }
 
 export default App

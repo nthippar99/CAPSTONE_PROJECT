@@ -6,25 +6,47 @@ from uuid import UUID, uuid4
 
 import structlog
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
+from app.config import get_cors_origins, get_jwt_secret_key
 from app.db import models
 from app.db.database import Base, engine
 from app.logging_config import configure_logging
+from app.routes.auth import router as auth_router
 from app.routes.devices import root_router, router as devices_router
 from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+	get_jwt_secret_key()
 	configure_logging()
 	Base.metadata.create_all(bind=engine)
 	yield
 
 
 app = FastAPI(title="Device API", lifespan=lifespan)
+app.add_middleware(
+	CORSMiddleware,
+	allow_origins=get_cors_origins(),
+	allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+	allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+	expose_headers=["X-Request-ID"],
+)
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 logger = structlog.get_logger(__name__)
+
+
+def _set_response_headers(request: Request, response: Response) -> None:
+	response.headers["X-Request-ID"] = request.state.request_id
+	response.headers["X-Content-Type-Options"] = "nosniff"
+	response.headers["X-Frame-Options"] = "DENY"
+	response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+	if getattr(request.scope.get("route"), "path", None) in {"/auth/login", "/auth/me"}:
+		response.headers["Cache-Control"] = "no-store"
 
 
 def _safe_device_id(exc: Exception) -> str:
@@ -70,7 +92,7 @@ async def request_id_middleware(request: Request, call_next):
 		raise
 	else:
 		log_request_completed(response.status_code)
-		response.headers["X-Request-ID"] = request_id
+		_set_response_headers(request, response)
 		return response
 	finally:
 		structlog.contextvars.clear_contextvars()
@@ -104,12 +126,21 @@ async def handle_device_not_found(
 async def handle_unexpected_exception(
 	request: Request, exc: Exception
 ) -> PlainTextResponse:
-	return PlainTextResponse(
-		"Internal Server Error",
-		status_code=500,
-		headers={"X-Request-ID": request.state.request_id},
-	)
+	response = PlainTextResponse("Internal Server Error", status_code=500)
+	_set_response_headers(request, response)
+	return response
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation_error(
+	request: Request, exc: RequestValidationError
+) -> JSONResponse:
+	if getattr(request.scope.get("route"), "path", None) == "/auth/login":
+		# Default FastAPI validation errors may include the submitted input.
+		return JSONResponse(status_code=422, content={"detail": "Invalid login request"})
+	return await request_validation_exception_handler(request, exc)
 
 
 app.include_router(devices_router)
 app.include_router(root_router)
+app.include_router(auth_router)

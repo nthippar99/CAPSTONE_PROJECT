@@ -1,0 +1,26 @@
+{% extends 'devices/base.html' %}
+{% block title %}Overview | NetPulse{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><p class="eyebrow">NETWORK OPERATIONS</p><h1>Overview</h1><p class="description">A current view of your registered network equipment.</p></div>
+  <a class="button primary" href="{% url 'admin:devices_device_add' %}">Add device</a>
+</div>
+<section aria-labelledby="summary-title">
+  <div class="section-heading"><div><h2 id="summary-title">Inventory summary</h2><p>All registered devices</p></div><a class="text-link" href="{% url 'devices:device_list' %}">View all devices &rarr;</a></div>
+  <div class="metrics">
+    <article class="metric metric-total"><p>Total devices</p><strong>{{ totals.total }}</strong><span>In inventory</span></article>
+    <article class="metric metric-online"><p>Online</p><strong>{{ totals.online }}</strong><span>Reported online</span></article>
+    <article class="metric metric-offline"><p>Offline</p><strong>{{ totals.offline }}</strong><span>Reported offline</span></article>
+    <article class="metric metric-locations"><p>Locations</p><strong>{{ totals.locations }}</strong><span>Distinct sites</span></article>
+  </div>
+</section>
+<section class="table-section" aria-labelledby="recent-title">
+  <div class="section-heading"><div><h2 id="recent-title">Recently registered</h2><p>Latest additions to the inventory</p></div></div>
+  {% if recent_devices %}
+  <div class="table-scroll"><table>
+    <thead><tr><th scope="col">Device</th><th scope="col">Type</th><th scope="col">IP address</th><th scope="col">Location</th><th scope="col">Status</th></tr></thead>
+    <tbody>{% for device in recent_devices %}<tr><td><strong>{{ device.device_name }}</strong><span class="subline">{{ device.device_id }}</span></td><td>{{ device.device_type }}</td><td class="mono">{{ device.ip_address }}</td><td>{{ device.location }}</td><td><span class="status {% if device.status == 'Online' %}online{% else %}offline{% endif %}">{{ device.status }}</span></td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty-state">No devices registered yet.</div>{% endif %}
+</section>
+{% endblock %}

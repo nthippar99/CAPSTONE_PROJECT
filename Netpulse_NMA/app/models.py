@@ -3,7 +3,7 @@ from ipaddress import IPv4Address
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class DeviceCreate(BaseModel):
@@ -24,6 +24,13 @@ class DeviceCreate(BaseModel):
     device_type: Literal["router", "switch", "server"]
     ip_address: IPv4Address
     status: Literal["online", "offline"] = "online"
+
+    @field_validator("name")
+    @classmethod
+    def reject_blank_name(cls, name: str) -> str:
+        if not name.strip():
+            raise ValueError("Device name cannot be blank")
+        return name
 
 
 class DeviceResponse(DeviceCreate):

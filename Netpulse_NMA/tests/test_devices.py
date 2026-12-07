@@ -373,7 +373,7 @@ def test_unexpected_exception_logs_safe_stack_and_completes_once(
     with TestClient(app, raise_server_exceptions=False) as error_client:
         response = error_client.get(
             "/devices/summary?token=query-private-value",
-            headers={"X-Request-ID": request_id},
+            headers={"X-Request-ID": request_id, "Authorization": client.headers["Authorization"]},
         )
 
     output = application_log_stream.getvalue()

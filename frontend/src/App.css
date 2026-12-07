@@ -48,6 +48,19 @@
   font-weight: 650;
 }
 
+.dashboard-session {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.account-label {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .connection-dot,
 .status-dot {
   width: 8px;
@@ -534,7 +547,8 @@ td code {
 @media (max-width: 680px) {
   .topbar {
     min-height: 60px;
-    padding: 0 18px;
+    padding: 8px 18px;
+    gap: 10px;
   }
 
   .dashboard-content {

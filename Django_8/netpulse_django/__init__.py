@@ -1,0 +1,1 @@
+"""Independent NetPulse Django project."""

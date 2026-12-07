@@ -1,8 +1,10 @@
+import type { LoginCredentials, UserProfile } from './authTypes'
+
 export const deviceTypes = ['router', 'switch', 'server'] as const
 export const deviceStatuses = ['online', 'offline'] as const
 
 type DeviceType = typeof deviceTypes[number]
-type DeviceStatus = typeof deviceStatuses[number]
+export type DeviceStatus = typeof deviceStatuses[number]
 
 export type Device = {
   device_id: string
@@ -12,7 +14,7 @@ export type Device = {
   status: DeviceStatus
 }
 
-type DeviceCreate = Pick<Device, 'name' | 'ip_address' | 'status'> & {
+export type DeviceCreate = Pick<Device, 'name' | 'ip_address' | 'status'> & {
   device_type: DeviceType
 }
 
@@ -85,36 +87,132 @@ function isAnalytics(value: unknown): value is DeviceAnalytics {
     Array.isArray(value.latest_alerts) && value.latest_alerts.every(isAlert)
 }
 
-async function fetchJson(path: string, label: string, signal: AbortSignal): Promise<unknown> {
-  const response = await fetch(path, { headers: { Accept: 'application/json' }, signal })
-  if (!response.ok) throw new Error(`The ${label} API returned HTTP ${response.status}.`)
-  return response.json()
+type ApiPath = '/auth/login' | '/auth/me' | '/devices' | `/devices?${string}` | '/analytics/devices' | `/devices/${string}/status`
+type DeviceFilters = { search?: string; status?: string; deviceType?: string }
+type RequestOptions = {
+  signal: AbortSignal
+  method?: 'POST' | 'PATCH'
+  body?: unknown
+  token?: string
 }
 
-export async function fetchDevices(signal: AbortSignal): Promise<Device[]> {
-  const payload = await fetchJson('/devices', 'device', signal)
-  if (!Array.isArray(payload) || !payload.every(isDevice)) {
-    throw new Error('The device API returned an unexpected response.')
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
   }
-  return payload
 }
 
-export async function fetchAnalytics(signal: AbortSignal): Promise<DeviceAnalytics> {
-  const payload = await fetchJson('/analytics/devices', 'analytics', signal)
-  if (!isAnalytics(payload)) {
-    throw new Error('The analytics API returned an unexpected response.')
-  }
-  return payload
+export function isRequestAborted(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
 }
 
-export async function registerDevice(device: DeviceCreate): Promise<void> {
-  const response = await fetch('/devices', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(device),
-  })
-  if (response.status === 422) {
-    throw new Error('Check the device name and enter a valid IPv4 address.')
+async function request(path: ApiPath, { signal, method, body, token }: RequestOptions) {
+  const headers = new Headers({ Accept: 'application/json' })
+  if (body !== undefined) headers.set('Content-Type', 'application/json')
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+      mode: 'same-origin',
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+    })
+  } catch (error) {
+    if (signal.aborted || isRequestAborted(error)) throw error
+    throw new Error('Could not reach NetPulse. Check your connection and try again.')
   }
-  if (!response.ok) throw new Error(`Registration failed (HTTP ${response.status}).`)
+  if (response.ok) return response
+  const message = response.status === 403 ? 'You do not have permission to perform this action.'
+    : response.status === 422 ? 'Check the submitted values and try again.'
+    : response.status === 409 ? 'That record already exists.'
+    : 'NetPulse could not complete the request. Please try again.'
+  throw new ApiError(response.status, message)
 }
+
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json()
+  } catch (error) {
+    if (isRequestAborted(error)) throw error
+    throw new Error('NetPulse returned an unexpected response.')
+  }
+}
+
+export async function login(credentials: LoginCredentials, signal: AbortSignal): Promise<string> {
+  const payload = await readJson(await request('/auth/login', { method: 'POST', body: credentials, signal }))
+  if (!isRecord(payload) || payload.token_type !== 'bearer' ||
+      typeof payload.access_token !== 'string' || !/^[\w.-]+$/.test(payload.access_token)) {
+    throw new Error('NetPulse returned an unexpected sign-in response.')
+  }
+  return payload.access_token
+}
+
+export async function fetchProfile(token: string, signal: AbortSignal): Promise<UserProfile> {
+  const payload = await readJson(await request('/auth/me', { token, signal }))
+  if (!isRecord(payload) || !isCount(payload.id) || typeof payload.username !== 'string' ||
+      (payload.role !== 'admin' && payload.role !== 'viewer') || payload.is_active !== true ||
+      typeof payload.created_at !== 'string' || !Number.isFinite(Date.parse(payload.created_at))) {
+    throw new Error('NetPulse returned an unexpected profile.')
+  }
+  return {
+    id: payload.id,
+    username: payload.username,
+    role: payload.role,
+    is_active: payload.is_active,
+    created_at: payload.created_at,
+  }
+}
+
+export function createAuthenticatedApi(token: string, sessionSignal: AbortSignal, onUnauthorized: () => void) {
+  async function authenticated(path: ApiPath, options: Omit<RequestOptions, 'token' | 'signal'> & {
+    signal?: AbortSignal
+  } = {}) {
+    const signal = options.signal ? AbortSignal.any([sessionSignal, options.signal]) : sessionSignal
+    try {
+      return await request(path, { ...options, signal, token })
+    } catch (error) {
+      if (!signal.aborted && error instanceof ApiError && error.status === 401) onUnauthorized()
+      throw error
+    }
+  }
+
+  return {
+    async fetchDevices(signal: AbortSignal, filters: DeviceFilters = {}): Promise<Device[]> {
+      const params = new URLSearchParams()
+      if (filters.search?.trim()) params.set('search', filters.search.trim())
+      if (filters.status) params.set('status', filters.status)
+      if (filters.deviceType) params.set('device_type', filters.deviceType)
+      const query = params.toString()
+      const path: ApiPath = query ? `/devices?${query}` : '/devices'
+      const payload = await readJson(await authenticated(path, { signal }))
+      if (!Array.isArray(payload) || !payload.every(isDevice)) {
+        throw new Error('The device API returned an unexpected response.')
+      }
+      return payload
+    },
+    async fetchAnalytics(signal: AbortSignal): Promise<DeviceAnalytics> {
+      const payload = await readJson(await authenticated('/analytics/devices', { signal }))
+      if (!isAnalytics(payload)) throw new Error('The analytics API returned an unexpected response.')
+      return payload
+    },
+    async registerDevice(device: DeviceCreate, signal: AbortSignal): Promise<void> {
+      await authenticated('/devices', { method: 'POST', body: device, signal })
+    },
+    async updateDeviceStatus(deviceId: string, status: DeviceStatus): Promise<void> {
+      await authenticated(`/devices/${encodeURIComponent(deviceId)}/status`, {
+        method: 'PATCH', body: { status },
+      })
+    },
+  }
+}
+
+export type AuthenticatedApi = ReturnType<typeof createAuthenticatedApi>

@@ -11,6 +11,7 @@ class Base(DeclarativeBase):
 engine = create_engine(
     "sqlite:///./netpulse.db",
     connect_args={"check_same_thread": False},
+    hide_parameters=True,
 )
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 

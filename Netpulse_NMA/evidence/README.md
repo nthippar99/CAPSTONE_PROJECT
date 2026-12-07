@@ -7,6 +7,11 @@ Captured from a fresh local server on 2026-12-02:
 3. [First offline update](03-offline-first.png) and [second offline update](04-offline-second.png): both returned 200 for the same device.
 4. [Alerts](05-alerts.png): `GET /alerts` returned exactly one alert for that device, with a UTC timestamp.
 
+[Login screen](06-login.png): captured from the local frontend on 2026-12-07
+with both credential fields empty. The [admin dashboard](07-admin-dashboard.png)
+and [viewer dashboard](08-viewer-dashboard.png) show the local demo inventory
+and role-specific controls without credentials or tokens.
+
 ## Test output
 
 Run from the project root with the project's virtual environment activated:

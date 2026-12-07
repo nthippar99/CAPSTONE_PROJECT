@@ -5,7 +5,8 @@ import structlog
 _configured = False
 _HANDLER_MARKER = "_netpulse_structlog_handler"
 _SENSITIVE_FIELD_NAMES = frozenset(
-    {"password", "token", "api_key", "authorization", "secret"}
+    {"password", "hashed_password", "token", "access_token",
+     "api_key", "authorization", "secret", "jwt_secret_key"}
 )
 
 
