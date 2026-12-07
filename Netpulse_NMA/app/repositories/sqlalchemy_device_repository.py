@@ -2,13 +2,67 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import AlertRow, DeviceRow
-from app.models import AlertResponse, DeviceCreate, DeviceResponse
+from app.models import (
+    AlertResponse,
+    DeviceAlertCount,
+    DeviceAnalyticsResponse,
+    DeviceCreate,
+    DeviceResponse,
+)
 from app.repositories.contracts import DeviceRepository
 from app.repositories.device_repository import DuplicateDeviceError
+
+
+_DEVICE_GROUPS = (
+    select(DeviceRow.device_type, DeviceRow.status, func.count())
+    .group_by(DeviceRow.device_type, DeviceRow.status)
+    .order_by(DeviceRow.device_type, DeviceRow.status)
+)
+_TOTAL_ALERTS = select(func.count()).select_from(AlertRow)
+_ALERT_COUNT = func.count(AlertRow.id)
+_DEVICE_ALERT_COUNTS = (
+    select(DeviceRow.device_id, _ALERT_COUNT)
+    .outerjoin(AlertRow, AlertRow.device_id == DeviceRow.device_id)
+    .group_by(DeviceRow.device_id)
+    .order_by(DeviceRow.device_id)
+)
+_REPEATED_ALERT_DEVICES = (
+    select(DeviceRow.device_id, _ALERT_COUNT)
+    .join(AlertRow, AlertRow.device_id == DeviceRow.device_id)
+    .group_by(DeviceRow.device_id)
+    .having(_ALERT_COUNT >= 2)
+    .order_by(_ALERT_COUNT.desc(), DeviceRow.device_id)
+)
+
+# Sort each device's newest alert first; a change in device_id starts a new group.
+_ORDERED_ALERTS = (
+    select(
+        AlertRow.id,
+        func.lag(AlertRow.device_id)
+        .over(order_by=(AlertRow.device_id, AlertRow.timestamp.desc(), AlertRow.id.desc()))
+        .label("previous_device_id"),
+    )
+    .subquery()
+)
+_LATEST_ALERTS = (
+    select(AlertRow)
+    .join(DeviceRow, DeviceRow.device_id == AlertRow.device_id)
+    .join(
+        _ORDERED_ALERTS,
+        and_(
+            _ORDERED_ALERTS.c.id == AlertRow.id,
+            or_(
+                _ORDERED_ALERTS.c.previous_device_id.is_(None),
+                _ORDERED_ALERTS.c.previous_device_id != AlertRow.device_id,
+            ),
+        ),
+    )
+    .order_by(AlertRow.timestamp.desc(), AlertRow.id.desc())
+)
 
 
 class SQLAlchemyDeviceRepository(DeviceRepository):
@@ -77,6 +131,34 @@ class SQLAlchemyDeviceRepository(DeviceRepository):
     def list_alerts(self) -> list[AlertResponse]:
         rows = self.session.scalars(select(AlertRow)).all()
         return [self._to_alert_response(row) for row in rows]
+
+    def get_device_analytics(self) -> DeviceAnalyticsResponse:
+        counts_by_type: dict[str, int] = {}
+        counts_by_status: dict[str, int] = {}
+        for device_type, status, count in self.session.execute(_DEVICE_GROUPS):
+            counts_by_type[device_type] = counts_by_type.get(device_type, 0) + count
+            counts_by_status[status] = counts_by_status.get(status, 0) + count
+
+        return DeviceAnalyticsResponse(
+            total_devices=sum(counts_by_status.values()),
+            online_count=counts_by_status.get("online", 0),
+            offline_count=counts_by_status.get("offline", 0),
+            counts_by_type=counts_by_type,
+            counts_by_status=counts_by_status,
+            total_alerts=self.session.execute(_TOTAL_ALERTS).scalar_one(),
+            alert_counts_per_device=[
+                DeviceAlertCount(device_id=device_id, alert_count=count)
+                for device_id, count in self.session.execute(_DEVICE_ALERT_COUNTS)
+            ],
+            repeated_alert_devices=[
+                DeviceAlertCount(device_id=device_id, alert_count=count)
+                for device_id, count in self.session.execute(_REPEATED_ALERT_DEVICES)
+            ],
+            latest_alerts=[
+                self._to_alert_response(row)
+                for row in self.session.scalars(_LATEST_ALERTS)
+            ],
+        )
 
     def update(self, device_id: UUID, data: DeviceCreate) -> DeviceResponse | None:
         result = self.update_with_previous(device_id, data)

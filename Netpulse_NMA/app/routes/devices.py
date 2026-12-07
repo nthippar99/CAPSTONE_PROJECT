@@ -3,10 +3,12 @@ from uuid import UUID
 
 import structlog
 from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy.orm import Session
 
 from app.db.database import get_session
 from app.models import (
     AlertResponse,
+    DeviceAnalyticsResponse,
     DeviceCreate,
     DeviceResponse,
     DeviceSummaryResponse,
@@ -35,6 +37,15 @@ def health() -> dict[str, Literal["ok"]]:
 @root_router.get("/alerts", response_model=list[AlertResponse], tags=["alerts"])
 def list_alerts(service: DeviceService = Depends(get_device_service)) -> list[AlertResponse]:
     return service.list_alerts()
+
+
+@root_router.get(
+    "/analytics/devices", response_model=DeviceAnalyticsResponse, tags=["analytics"]
+)
+def get_device_analytics(
+    session: Session = Depends(get_session, scope="function"),
+) -> DeviceAnalyticsResponse:
+    return SQLAlchemyDeviceRepository(session).get_device_analytics()
 
 
 @router.get("", response_model=list[DeviceResponse])

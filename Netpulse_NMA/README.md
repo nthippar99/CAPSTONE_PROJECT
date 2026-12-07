@@ -91,9 +91,46 @@ synchronous and does not provide ASGI's async event-loop model.
 - `PATCH /devices/{device_id}/status`: update its status.
 - `DELETE /devices/{device_id}`: delete a device.
 - `GET /alerts`: list offline alerts.
+- `GET /analytics/devices`: read-only SQLite device and alert aggregates.
 - `GET /health`: check API health.
 
 Device IDs are UUIDs. Omit `device_id` when registering a device to generate one automatically; supplied IDs must be valid UUIDs.
+
+### Device analytics
+
+`GET /analytics/devices` returns `total_devices`, `online_count`, `offline_count`,
+and count maps (`counts_by_type` and `counts_by_status`) for observed values.
+`total_alerts` includes historical alerts for deleted devices. The three
+per-device sections cover only current devices:
+
+- `alert_counts_per_device`: every device, including those with zero alerts.
+- `repeated_alert_devices`: devices with at least two alerts, highest count first.
+- `latest_alerts`: one alert per device with alerts, newest first. If timestamps
+  tie, the higher SQLite alert ID wins. Timestamps use UTC as in `GET /alerts`.
+
+An empty database returns zero totals, empty maps, and empty lists. The
+analytics route does not change any device or alert records.
+
+### Demo alerts for Hands-on 7
+
+From `Netpulse_NMA/`, run:
+
+```bash
+python -m scripts.seed_demo_alerts
+python -m scripts.seed_demo_alerts          # second run should add no rows
+python -m scripts.seed_demo_alerts --cleanup
+```
+
+The script checks the SQLite schema and prints the path to a verified backup
+before reporting inserted, existing, or removed IDs. By default it backs up
+`netpulse.db` to `~/.local/state/netpulse/backups/`. Use `--db` and `--backup-dir`
+to point it at a separate demo database and backup location.
+
+The seed adds two `[DEMO:netpulse-ho7-v1]` alerts to an existing device without
+changing its status. It skips an empty inventory rather than creating devices.
+Cleanup deletes only this seed's exact message-and-timestamp pairs. An offline
+device alone does not imply any alert rows; the analytics counts reflect stored
+alerts. A real alert newer than the demo timestamps can still be the latest.
 
 ## Try an Alert
 

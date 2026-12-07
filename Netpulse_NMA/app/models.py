@@ -47,3 +47,20 @@ class AlertResponse(BaseModel):
     device_id: UUID
     message: str
     timestamp: datetime
+
+
+class DeviceAlertCount(BaseModel):
+    device_id: UUID
+    alert_count: int
+
+
+class DeviceAnalyticsResponse(BaseModel):
+    total_devices: int
+    online_count: int
+    offline_count: int
+    counts_by_type: dict[str, int]
+    counts_by_status: dict[str, int]
+    total_alerts: int
+    alert_counts_per_device: list[DeviceAlertCount]
+    repeated_alert_devices: list[DeviceAlertCount]
+    latest_alerts: list[AlertResponse]
